@@ -2,14 +2,14 @@ import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Telegraf } from 'telegraf';
 import { ParserService } from '../parser/parser.service';
-import { PostsService } from 'src/posts/posts.service';
-import { SearchService } from 'src/search/search.service';
+import { PostsService } from '../posts/posts.service';
+import { SearchService } from '../search/search.service';
 
 @Injectable()
 export class BotService implements OnModuleInit {
   private readonly logger = new Logger(BotService.name);
 
-  private bot: Telegraf;
+  private bot!: Telegraf;
 
   constructor(
     private config: ConfigService,
@@ -23,7 +23,7 @@ export class BotService implements OnModuleInit {
       this.logger.log('🚕 TaxiHub AI ishga tushmoqda...');
       this.logger.log('====================================');
 
-      const token = this.configService.get<string>('BOT_TOKEN');
+      const token = this.config.get<string>('BOT_TOKEN');
 
       if (!token) {
         throw new Error(
@@ -102,7 +102,7 @@ export class BotService implements OnModuleInit {
 
 
  const result =
-   this.parserService.analyze(text);
+   this.parser.analyze(text);
 
 
 
