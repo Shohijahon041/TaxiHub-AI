@@ -1,0 +1,33 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model TaxiPost {
+  id        Int      @id @default(autoincrement())
+
+  chatId    String
+  groupName String
+
+  userId    String
+  username  String?
+
+  type      String
+
+  phone     String?
+
+  fromCity  String?
+  toCity    String?
+
+  seats     Int?
+
+  car       String?
+
+  text      String
+
+  createdAt DateTime @default(now())
+}

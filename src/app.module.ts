@@ -1,10 +1,23 @@
 import { Module } from '@nestjs/common';
-import { AppController } from './app.controller';
-import { AppService } from './app.service';
+import { ConfigModule } from '@nestjs/config';
+
+import { BotModule } from './bot/bot.module';
+import { ParserModule } from './parser/parser.module';
+import { DatabaseModule } from './database/database.module';
+import { PostsModule } from './posts/posts.module';
+import { SearchModule } from './search/search.module';
 
 @Module({
-  imports: [],
-  controllers: [AppController],
-  providers: [AppService],
+  imports: [
+    ConfigModule.forRoot({
+      isGlobal: true,
+    }),
+
+    DatabaseModule,
+    PostsModule,
+    ParserModule,
+    BotModule,
+    SearchModule,
+  ],
 })
 export class AppModule {}

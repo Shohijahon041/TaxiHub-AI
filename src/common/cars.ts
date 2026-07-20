@@ -1,0 +1,18 @@
+export const CARS = [
+  "Cobalt",
+  "Gentra",
+  "Nexia",
+  "Nexia 2",
+  "Nexia 3",
+  "Spark",
+  "Malibu",
+  "Malibu 2",
+  "Lacetti",
+  "Onix",
+  "Tracker",
+  "Captiva",
+  "Damas",
+  "Matiz",
+  "Labo",
+  "Equinox",
+];
