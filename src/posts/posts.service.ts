@@ -36,40 +36,43 @@ export class PostsService {
 
   async totalToday() {
     const today = new Date();
-
-    today.setHours(0,0,0,0);
+    today.setHours(0, 0, 0, 0);
 
     return this.prisma.taxiPost.count({
-      where:{
-        createdAt:{
-          gte:today,
-        }
-      }
+      where: {
+        createdAt: { gte: today },
+      },
     });
   }
 
-  async totalDrivers(){
-
+  async totalDrivers() {
     return this.prisma.taxiPost.count({
-
-      where:{
-        type:"driver"
-      }
-
+      where: { type: 'driver' },
     });
-
   }
 
-  async totalPassengers(){
-
+  async totalPassengers() {
     return this.prisma.taxiPost.count({
-
-      where:{
-        type:"passenger"
-      }
-
+      where: { type: 'passenger' },
     });
-
   }
 
+  async findByUser(telegramId: string) {
+    return this.prisma.taxiPost.findMany({
+      where: { userId: telegramId },
+      orderBy: { createdAt: 'desc' },
+      take: 20,
+    });
+  }
+
+  async deleteOld(days: number = 7) {
+    const cutoff = new Date();
+    cutoff.setDate(cutoff.getDate() - days);
+
+    return this.prisma.taxiPost.deleteMany({
+      where: {
+        createdAt: { lt: cutoff },
+      },
+    });
+  }
 }

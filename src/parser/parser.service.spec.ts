@@ -1,5 +1,6 @@
 import { ParserService } from './parser.service';
 
+
 describe('ParserService', () => {
   it('exposes analyze for text parsing', () => {
     const service = new ParserService();
