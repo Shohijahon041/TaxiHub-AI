@@ -13,6 +13,13 @@ export class PostsService {
     });
   }
 
+  async findById(id: number) {
+    return this.prisma.taxiPost.findUnique({
+      where: { id },
+      include: { user: true },
+    });
+  }
+
   async findDuplicate(
     phone: string | null,
     fromCity: string | null,
@@ -73,6 +80,37 @@ export class PostsService {
       where: {
         createdAt: { lt: cutoff },
       },
+    });
+  }
+
+  async findExpired() {
+    const now = new Date();
+    return this.prisma.taxiPost.findMany({
+      where: {
+        status: 'active',
+        departureTime: { not: null, lt: now },
+      },
+    });
+  }
+
+  async findActiveByRoute(fromCity: string, toCity: string, type: string) {
+    return this.prisma.taxiPost.findMany({
+      where: {
+        status: 'active',
+        fromCity,
+        toCity,
+        type,
+      },
+      include: { user: true },
+      orderBy: { createdAt: 'desc' },
+      take: 5,
+    });
+  }
+
+  async expirePost(postId: number) {
+    return this.prisma.taxiPost.update({
+      where: { id: postId },
+      data: { status: 'expired' },
     });
   }
 }

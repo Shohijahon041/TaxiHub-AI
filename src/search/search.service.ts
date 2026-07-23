@@ -27,10 +27,10 @@ export class SearchService {
         type: 'driver',
         status: 'active',
         ...(from && {
-          fromCity: {
-            contains: from,
-            mode: 'insensitive',
-          },
+          OR: [
+            { fromCity: { contains: from, mode: 'insensitive' } },
+            { pickupCities: { contains: from, mode: 'insensitive' } },
+          ],
         }),
         ...(to && {
           toCity: {
@@ -69,10 +69,10 @@ export class SearchService {
         type: 'passenger',
         status: 'active',
         ...(from && {
-          fromCity: {
-            contains: from,
-            mode: 'insensitive',
-          },
+          OR: [
+            { fromCity: { contains: from, mode: 'insensitive' } },
+            { pickupCities: { contains: from, mode: 'insensitive' } },
+          ],
         }),
         ...(to && {
           toCity: {

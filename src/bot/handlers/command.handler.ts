@@ -478,28 +478,29 @@ export class CommandHandler {
     if (!userId) return;
 
     await ctx.reply(
-      '🧍 Yo\'lovchi broni\n\nQayerdan ketasiz?',
+      '🧍 Yo\'lovchi broni\n\nQayerdan ketasiz?\n\nViloyatni tanlang yoki shahar nomini yozing:',
       Markup.inlineKeyboard([
         [
-          Markup.button.callback('Toshkent', 'bp_from_Toshkent'),
-          Markup.button.callback('Samarqand', 'bp_from_Samarqand'),
+          Markup.button.callback('🏙 Andijon vil.', 'bp_region_Andijon'),
+          Markup.button.callback('🏙 Farg\'ona vil.', 'bp_region_Farg\'ona'),
         ],
         [
-          Markup.button.callback('Buxoro', 'bp_from_Buxoro'),
-          Markup.button.callback('Namangan', 'bp_from_Namangan'),
+          Markup.button.callback('🏙 Namangan vil.', 'bp_region_Namangan'),
+          Markup.button.callback('🏙 Toshkent', 'bp_from_Toshkent'),
         ],
         [
-          Markup.button.callback('Andijon', 'bp_from_Andijon'),
-          Markup.button.callback('Farg\'ona', 'bp_from_Farg\'ona'),
+          Markup.button.callback('🏙 Samarqand', 'bp_from_Samarqand'),
+          Markup.button.callback('🏙 Buxoro', 'bp_from_Buxoro'),
         ],
         [
-          Markup.button.callback('Qarshi', 'bp_from_Qarshi'),
-          Markup.button.callback('Xiva', 'bp_from_Xiva'),
+          Markup.button.callback('🏙 Qarshi', 'bp_from_Qarshi'),
+          Markup.button.callback('🏙 Xiva', 'bp_from_Xiva'),
         ],
         [
-          Markup.button.callback('Nukus', 'bp_from_Nukus'),
-          Markup.button.callback('Termiz', 'bp_from_Termiz'),
+          Markup.button.callback('🏙 Nukus', 'bp_from_Nukus'),
+          Markup.button.callback('🏙 Termiz', 'bp_from_Termiz'),
         ],
+        [Markup.button.callback('✏️ Boshqa shahar (yozing)', 'bp_custom_from')],
         [Markup.button.callback('🔙 Orqaga', 'back_to_book')],
       ]),
     );
@@ -510,28 +511,29 @@ export class CommandHandler {
     if (!userId) return;
 
     await ctx.reply(
-      '🚖 Haydovchi broni\n\nQayerga borasiz?',
+      '🚖 Haydovchi broni\n\nQayerga borasiz?\n\nViloyatni tanlang yoki shahar nomini yozing:',
       Markup.inlineKeyboard([
         [
-          Markup.button.callback('Toshkent', 'bd_to_Toshkent'),
-          Markup.button.callback('Samarqand', 'bd_to_Samarqand'),
+          Markup.button.callback('🏙 Andijon vil.', 'bd_region_Andijon'),
+          Markup.button.callback('🏙 Farg\'ona vil.', 'bd_region_Farg\'ona'),
         ],
         [
-          Markup.button.callback('Buxoro', 'bd_to_Buxoro'),
-          Markup.button.callback('Namangan', 'bd_to_Namangan'),
+          Markup.button.callback('🏙 Namangan vil.', 'bd_region_Namangan'),
+          Markup.button.callback('🏙 Toshkent', 'bd_to_Toshkent'),
         ],
         [
-          Markup.button.callback('Andijon', 'bd_to_Andijon'),
-          Markup.button.callback('Farg\'ona', 'bd_to_Farg\'ona'),
+          Markup.button.callback('🏙 Samarqand', 'bd_to_Samarqand'),
+          Markup.button.callback('🏙 Buxoro', 'bd_to_Buxoro'),
         ],
         [
-          Markup.button.callback('Qarshi', 'bd_to_Qarshi'),
-          Markup.button.callback('Xiva', 'bd_to_Xiva'),
+          Markup.button.callback('🏙 Qarshi', 'bd_to_Qarshi'),
+          Markup.button.callback('🏙 Xiva', 'bd_to_Xiva'),
         ],
         [
-          Markup.button.callback('Nukus', 'bd_to_Nukus'),
-          Markup.button.callback('Termiz', 'bd_to_Termiz'),
+          Markup.button.callback('🏙 Nukus', 'bd_to_Nukus'),
+          Markup.button.callback('🏙 Termiz', 'bd_to_Termiz'),
         ],
+        [Markup.button.callback('✏️ Boshqa shahar (yozing)', 'bd_custom_to')],
         [Markup.button.callback('🔙 Orqaga', 'back_to_book')],
       ]),
     );
@@ -617,6 +619,15 @@ export class CommandHandler {
     const asDriver = await this.bookingService.findByDriver(userId);
     const stats = await this.bookingService.getStats(userId);
 
+    const statusIcons: Record<string, string> = {
+      searching: '🔍 Qidirilmoqda',
+      pending: '⏳ Kutmoqda',
+      accepted: '✅ Qabul qilindi',
+      confirmed: '✔️ Tasdiqlangan',
+      completed: '🏁 Tugallangan',
+      cancelled: '❌ Bekor qilingan',
+    };
+
     const lines = [
       '🎫 Mening bronlarim',
       '',
@@ -625,29 +636,55 @@ export class CommandHandler {
       `✅ Tugallangan: ${stats.completed} ta`,
     ];
 
+    const buttons: any[] = [];
+
     if (asPassenger.length > 0) {
       lines.push('', '--- Yo\'lovchi bronlari ---');
-      asPassenger.slice(0, 3).forEach((b, i) => {
-        const status = b.status === 'completed' ? '✅' : b.status === 'pending' ? '⏳' : b.status === 'searching' ? '🔍' : '❌';
-        lines.push(`${i + 1}. ${b.fromCity} → ${b.toCity} ${status}`);
+      asPassenger.slice(0, 5).forEach((b, i) => {
+        const st = statusIcons[b.status] ?? b.status;
+        lines.push(`${i + 1}. ${b.fromCity} → ${b.toCity} — ${st}`);
+        if (b.status === 'confirmed' || b.status === 'accepted') {
+          buttons.push([Markup.button.callback(
+            `🏁 Tugallash — ${b.fromCity}→${b.toCity}`,
+            `complete_booking_${b.id}`,
+          )]);
+          buttons.push([Markup.button.callback(
+            `❌ Bekor qilish — ${b.fromCity}→${b.toCity}`,
+            `cancel_booking_${b.id}`,
+          )]);
+        }
       });
     }
 
     if (asDriver.length > 0) {
       lines.push('', '--- Haydovchi bronlari ---');
-      asDriver.slice(0, 3).forEach((b, i) => {
-        const status = b.status === 'completed' ? '✅' : b.status === 'pending' ? '⏳' : b.status === 'searching' ? '🔍' : '❌';
-        lines.push(`${i + 1}. ${b.fromCity} → ${b.toCity} ${status}`);
+      asDriver.slice(0, 5).forEach((b, i) => {
+        const st = statusIcons[b.status] ?? b.status;
+        lines.push(`${i + 1}. ${b.fromCity} → ${b.toCity} — ${st}`);
+        if (b.status === 'pending') {
+          buttons.push([Markup.button.callback(
+            `✅ Qabul qilish — ${b.fromCity}→${b.toCity}`,
+            `accept_booking_${b.id}`,
+          )]);
+          buttons.push([Markup.button.callback(
+            `❌ Rad etish — ${b.fromCity}→${b.toCity}`,
+            `cancel_booking_${b.id}`,
+          )]);
+        }
+        if (b.status === 'confirmed' || b.status === 'accepted') {
+          buttons.push([Markup.button.callback(
+            `🏁 Tugallash — ${b.fromCity}→${b.toCity}`,
+            `complete_booking_${b.id}`,
+          )]);
+        }
       });
     }
 
-    await ctx.reply(lines.join('\n'), Markup.inlineKeyboard([
-      [
-        Markup.button.callback('🧍 Yangi bron', 'book_as_passenger'),
-        Markup.button.callback('🚖 Yangi bron', 'book_as_driver'),
-      ],
-      [Markup.button.callback('🔙 Orqaga', 'back_to_main')],
-    ]));
+    buttons.push([Markup.button.callback('🧍 Yangi bron', 'book_as_passenger')]);
+    buttons.push([Markup.button.callback('🚖 Yangi bron', 'book_as_driver')]);
+    buttons.push([Markup.button.callback('🔙 Orqaga', 'back_to_main')]);
+
+    await ctx.reply(lines.join('\n'), Markup.inlineKeyboard(buttons));
   }
 
   private async replyResults(ctx: any, results: any[], type: 'driver' | 'passenger') {

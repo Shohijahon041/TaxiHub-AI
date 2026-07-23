@@ -5,7 +5,7 @@ import { SearchService } from '../search/search.service';
 export class MatchingService {
   constructor(private readonly searchService: SearchService) {}
 
-  async findMatches(post: { type: string; fromCity: string | null; toCity: string | null }) {
+  async findMatches(post: { type: string; fromCity: string | null; toCity: string | null; pickupCities?: string[] }) {
     if (!post.fromCity || !post.toCity) {
       return [];
     }

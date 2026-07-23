@@ -39,6 +39,10 @@ export class UserService {
     });
   }
 
+  async findById(id: number) {
+    return this.prisma.user.findUnique({ where: { id } });
+  }
+
   async findByTelegramId(telegramId: string) {
     return this.prisma.user.findUnique({
       where: { telegramId },

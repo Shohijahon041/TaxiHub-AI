@@ -21,6 +21,7 @@ import { GroupModule } from '../group/group.module';
 import { AiModule } from '../ai/ai.module';
 import { ProfileModule } from '../profile/profile.module';
 import { BookingModule } from '../booking/booking.module';
+import { SchedulerModule } from '../scheduler/scheduler.module';
 
 @Module({
   imports: [
@@ -44,6 +45,7 @@ import { BookingModule } from '../booking/booking.module';
     AiModule,
     ProfileModule,
     BookingModule,
+    SchedulerModule,
   ],
   providers: [BotService],
   exports: [BotService],

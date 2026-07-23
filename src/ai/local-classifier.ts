@@ -1,8 +1,9 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../database/prisma.service';
-import { CITIES } from '../common/cities';
+import { CITIES, resolveSubDestination, REGION_CITIES } from '../common/cities';
 import { CARS } from '../common/cars';
 import { DRIVER_SIGNALS, PASSENGER_SIGNALS } from '../common/signals';
+import { normalizePhone } from '../common/phone.util';
 
 interface WordStats {
   driver: number;
@@ -16,6 +17,8 @@ interface CityRouteStats {
   asTo: number;
   driverFrom: number;
   passengerFrom: number;
+  driverPickups: number;
+  passengerPickups: number;
 }
 
 interface CarStats {
@@ -38,6 +41,9 @@ export class LocalClassifier {
   private cityStats = new Map<string, CityRouteStats>();
   private carStats = new Map<string, CarStats>();
   private phrasePatterns: PhrasePattern[] = [];
+
+  private totalDriverPickups = 0;
+  private totalPassengerPickups = 0;
 
   private totalDriverMessages = 0;
   private totalPassengerMessages = 0;
@@ -66,7 +72,7 @@ export class LocalClassifier {
     this.logger.log(`🧠 Training tugadi: ${this.totalMessages} xabar, ${this.wordStats.size} so'z, ${this.phrasePatterns.length} fraza`);
   }
 
-  learnFromMessage(text: string, type: 'driver' | 'passenger'): void {
+  learnFromMessage(text: string, type: 'driver' | 'passenger', pickupCities?: string[]): void {
     this.totalMessages++;
     if (type === 'driver') this.totalDriverMessages++;
     else this.totalPassengerMessages++;
@@ -83,9 +89,23 @@ export class LocalClassifier {
 
     for (const city of CITIES) {
       if (lower.includes(city.toLowerCase())) {
-        const existing = this.cityStats.get(city) ?? { asFrom: 0, asTo: 0, driverFrom: 0, passengerFrom: 0 };
+        const existing = this.cityStats.get(city) ?? { asFrom: 0, asTo: 0, driverFrom: 0, passengerFrom: 0, driverPickups: 0, passengerPickups: 0 };
         if (type === 'driver') existing.driverFrom++;
         else existing.passengerFrom++;
+        this.cityStats.set(city, existing);
+      }
+    }
+
+    if (pickupCities && pickupCities.length > 0) {
+      for (const city of pickupCities) {
+        const existing = this.cityStats.get(city) ?? { asFrom: 0, asTo: 0, driverFrom: 0, passengerFrom: 0, driverPickups: 0, passengerPickups: 0 };
+        if (type === 'driver') {
+          existing.driverPickups++;
+          this.totalDriverPickups++;
+        } else {
+          existing.passengerPickups++;
+          this.totalPassengerPickups++;
+        }
         this.cityStats.set(city, existing);
       }
     }
@@ -182,6 +202,7 @@ export class LocalClassifier {
     car: string | null;
     phone: string | null;
     method: string;
+    pickupCities?: string[];
   } | null {
     if (!this.isTrained || this.totalMessages < 10) return null;
 
@@ -200,20 +221,10 @@ export class LocalClassifier {
       if (lower.includes(c.toLowerCase())) { car = c; break; }
     }
 
-    const phoneDigits = text.replace(/\D/g, '');
-    let phone: string | null = null;
-    if (phoneDigits.length === 9 && phoneDigits.startsWith('9')) phone = phoneDigits;
-    else if (phoneDigits.length === 12 && phoneDigits.startsWith('998')) phone = phoneDigits.substring(3);
+    const phone = normalizePhone(text);
 
-    let fromCity = foundCities[0] ?? null;
-    let toCity = foundCities[1] ?? null;
-
-    const arrowIndex = text.search(/[\-\–\—\→\<<]/);
-    if (arrowIndex > 0 && foundCities.length >= 2) {
-      const beforeArrow = text.substring(0, arrowIndex).toLowerCase();
-      fromCity = foundCities.find(c => beforeArrow.includes(c.toLowerCase())) ?? foundCities[0];
-      toCity = foundCities.find(c => lower.substring(arrowIndex).includes(c.toLowerCase())) ?? foundCities[1];
-    }
+    // Resolve route using "dan...ga" pattern like parser does
+    const { fromCity, toCity, pickupCities } = this.resolveDriverRoute(foundCities, lower);
 
     const confidence = classification?.confidence ?? (isTaxiRelated ? 0.7 : 0);
 
@@ -226,7 +237,80 @@ export class LocalClassifier {
       car,
       phone,
       method: classification?.method ?? 'regex',
+      pickupCities: pickupCities.length > 0 ? pickupCities : undefined,
     };
+  }
+
+  private resolveDriverRoute(foundCities: string[], lower: string): { fromCity: string | null; toCity: string | null; pickupCities: string[] } {
+    if (foundCities.length === 0) return { fromCity: null, toCity: null, pickupCities: [] };
+    if (foundCities.length === 1) return { fromCity: foundCities[0], toCity: null, pickupCities: [] };
+
+    // Check for arrow syntax
+    const arrowIndex = lower.search(/[\-\–\—\→\<<]/);
+    if (arrowIndex > 0 && foundCities.length >= 2) {
+      const beforeArrow = lower.substring(0, arrowIndex);
+      const afterArrow = lower.substring(arrowIndex);
+      const fromCities = foundCities.filter(c => beforeArrow.includes(c.toLowerCase()));
+      const toCities = foundCities.filter(c => afterArrow.includes(c.toLowerCase()));
+      if (fromCities.length > 0 && toCities.length > 0) {
+        return {
+          fromCity: fromCities[0],
+          toCity: toCities[toCities.length - 1],
+          pickupCities: fromCities.length > 1 ? fromCities : [],
+        };
+      }
+    }
+
+    // Check for "dan...ga" pattern
+    const hasMovement = /\b(yur|ket|bor|ot|tush|chiq)\w*/.test(lower);
+    if (hasMovement) {
+      const citiesAfterGa: string[] = [];
+      const citiesAfterDan: string[] = [];
+
+      for (const city of foundCities) {
+        const cityLower = city.toLowerCase().replace(/['']/g, "");
+        const idx = lower.indexOf(cityLower);
+        if (idx < 0) continue;
+
+        const afterCity = lower.substring(idx + cityLower.length);
+        const nextWord = afterCity.trim().split(/\s+/)[0] ?? "";
+        if (nextWord === 'ga' || nextWord.startsWith('ga ')) {
+          citiesAfterGa.push(city);
+        } else {
+          citiesAfterDan.push(city);
+        }
+      }
+
+      if (citiesAfterGa.length > 0) {
+        const finalDest = citiesAfterGa[citiesAfterGa.length - 1];
+        const pickups = foundCities.filter(c => c !== finalDest);
+        return {
+          fromCity: pickups[0] ?? foundCities[0],
+          toCity: finalDest,
+          pickupCities: pickups.length > 1 ? pickups : [],
+        };
+      }
+    }
+
+    // Fallback: last city is destination, others are pickups
+    if (foundCities.length >= 3) {
+      return {
+        fromCity: foundCities[0],
+        toCity: foundCities[foundCities.length - 1],
+        pickupCities: foundCities.slice(0, -1),
+      };
+    }
+
+    if (foundCities.length === 2) {
+      const resolved = resolveSubDestination(foundCities);
+      return {
+        fromCity: resolved.fromCity,
+        toCity: resolved.toCity,
+        pickupCities: [],
+      };
+    }
+
+    return { fromCity: foundCities[0], toCity: null, pickupCities: [] };
   }
 
   private detectTaxiRelated(lower: string): boolean {

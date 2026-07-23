@@ -1,4 +1,4 @@
-import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
+import { Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Telegraf, Markup } from 'telegraf';
 import { ParserService } from '../parser/parser.service';
@@ -23,12 +23,15 @@ import { BookingService } from '../booking/booking.service';
 import { LocalClassifier } from '../ai/local-classifier';
 import { CITIES } from '../common/cities';
 import { CARS } from '../common/cars';
+import { SchedulerService } from '../scheduler/scheduler.service';
+import { TaxiPost } from '@prisma/client';
 
 @Injectable()
-export class BotService implements OnModuleInit {
+export class BotService implements OnApplicationBootstrap {
   private readonly logger = new Logger(BotService.name);
   private bot!: Telegraf;
   private pendingPosts = new Map<string, { type: string; car?: string; fromCity: string; toCity: string }>();
+  private pendingBookings = new Map<string, { postId?: number; fromCity?: string; toCity?: string; type: string; awaiting?: string }>();
 
   constructor(
     private config: ConfigService,
@@ -51,9 +54,10 @@ export class BotService implements OnModuleInit {
     private profileService: ProfileService,
     private bookingService: BookingService,
     private localClassifier: LocalClassifier,
+    private schedulerService: SchedulerService,
   ) {}
 
-  async onModuleInit() {
+  async onApplicationBootstrap() {
     try {
       this.logger.log('====================================');
       this.logger.log('🚕 TaxiHub AI ishga tushmoqda...');
@@ -66,7 +70,7 @@ export class BotService implements OnModuleInit {
 
       this.logger.log('✅ BOT_TOKEN topildi');
 
-      this.bot = new Telegraf(token);
+      this.bot = new Telegraf(token, { handlerTimeout: 90000 });
 
       this.logger.log('🔗 Telegram API tekshirilmoqda...');
       const botInfo = await this.bot.telegram.getMe();
@@ -79,6 +83,13 @@ export class BotService implements OnModuleInit {
       await this.bot.telegram.deleteWebhook({ drop_pending_updates: true });
       this.logger.log('✅ Webhook tozalandi');
 
+      await new Promise(r => setTimeout(r, 2000));
+
+      try {
+        await this.bot.telegram.callApi('getUpdates', { offset: -1, limit: 1, timeout: 0 });
+      } catch {}
+      await new Promise(r => setTimeout(r, 1000));
+
       this.registerCommands();
       this.registerCallbacks();
       this.registerGroupEvents();
@@ -89,6 +100,41 @@ export class BotService implements OnModuleInit {
 
       this.bot.on('message', async (ctx) => {
         try {
+          if ('text' in ctx.message) {
+            const telegramId = String(ctx.from.id);
+            const pending = this.pendingBookings.get(telegramId);
+            if (pending?.awaiting) {
+              const cityName = ctx.message.text.trim();
+              const CITIES_LOWER = CITIES.map(c => c.toLowerCase());
+              const matchedCity = CITIES.find(c => c.toLowerCase() === cityName.toLowerCase());
+
+              if (!matchedCity) {
+                await ctx.reply('❌ Shahar topilmadi. Qaytadan kiriting yoki tugmalardan tanlang.');
+                return;
+              }
+
+              this.pendingBookings.delete(telegramId);
+
+              if (pending.awaiting === 'bp_custom_from') {
+                await ctx.reply(`🧍 ${matchedCity} dan qayerga ketasiz?`, Markup.inlineKeyboard([
+                  [Markup.button.callback('Toshkent', `bp_to_${matchedCity}_Toshkent`), Markup.button.callback('Samarqand', `bp_to_${matchedCity}_Samarqand`)],
+                  [Markup.button.callback('Buxoro', `bp_to_${matchedCity}_Buxoro`), Markup.button.callback('Namangan', `bp_to_${matchedCity}_Namangan`)],
+                  [Markup.button.callback('Andijon', `bp_to_${matchedCity}_Andijon`), Markup.button.callback('Farg\'ona', `bp_to_${matchedCity}_Farg\'ona`)],
+                  [Markup.button.callback('🏙 Boshqa viloyat', 'book_as_passenger')],
+                  [Markup.button.callback('🔙 Orqaga', 'book_as_passenger')],
+                ]));
+              } else if (pending.awaiting === 'bd_custom_to') {
+                await ctx.reply(`🚖 ${matchedCity} ga qayerdan borasiz?`, Markup.inlineKeyboard([
+                  [Markup.button.callback('Toshkent', `bd_from_Toshkent_${matchedCity}`), Markup.button.callback('Samarqand', `bd_from_Samarqand_${matchedCity}`)],
+                  [Markup.button.callback('Buxoro', `bd_from_Buxoro_${matchedCity}`), Markup.button.callback('Namangan', `bd_from_Namangan_${matchedCity}`)],
+                  [Markup.button.callback('Andijon', `bd_from_Andijon_${matchedCity}`), Markup.button.callback('Farg\'ona', `bd_from_Farg\'ona_${matchedCity}`)],
+                  [Markup.button.callback('🏙 Boshqa viloyat', 'book_as_driver')],
+                  [Markup.button.callback('🔙 Orqaga', 'book_as_driver')],
+                ]));
+              }
+              return;
+            }
+          }
           await this.messageHandler.handle(ctx);
         } catch (error) {
           this.logger.error('Xabarda xatolik:', error);
@@ -97,20 +143,40 @@ export class BotService implements OnModuleInit {
 
       this.logger.log('⏳ Polling boshlanmoqda...');
 
-      try {
-        await this.bot.launch({ dropPendingUpdates: true });
+      this.bot.launch({ dropPendingUpdates: true }).then(() => {
         this.logger.log('🤖 TaxiHub AI BOT ISHGA TUSHDI');
-      } catch (error) {
-        this.logger.warn('⚠️ Bot polling boshlanmadi.');
-        this.logger.error(error);
-      }
+      }).catch(async (err: any) => {
+        const is409 = err?.message?.includes('409') || err?.response?.error_code === 409;
+        if (is409) {
+          this.logger.warn('⚠️ 409 Conflict — 5s kutib qayta urinish...');
+          await new Promise(r => setTimeout(r, 5000));
+          try {
+            await this.bot.telegram.callApi('getUpdates', { offset: -1, limit: 1, timeout: 0 });
+          } catch {}
+          await new Promise(r => setTimeout(r, 1000));
+          this.bot.launch({ dropPendingUpdates: true }).then(() => {
+            this.logger.log('🤖 TaxiHub AI BOT ISHGA TUSHDI (retry)');
+          }).catch((err2) => this.logger.error('❌ Bot polling boshlanmadi:', err2.message ?? err2));
+        } else {
+          this.logger.error('❌ Bot polling boshlanmadi:', err.message ?? err);
+        }
+      });
 
       this.logger.log('====================================');
       this.logger.log('🚖 Xabarlarni kutmoqda...');
       this.logger.log('====================================');
 
-      process.once('SIGINT', () => this.bot.stop('SIGINT'));
-      process.once('SIGTERM', () => this.bot.stop('SIGTERM'));
+      this.schedulerService.onExpired(async (expiredPosts: TaxiPost[]) => {
+        await this.notifyExpiredPosts(expiredPosts);
+      });
+
+      const gracefulShutdown = () => {
+        this.logger.log('🛑 Bot to\'xtatilmoqda...');
+        this.bot.stop('shutdown');
+        process.exit(0);
+      };
+      process.once('SIGINT', gracefulShutdown);
+      process.once('SIGTERM', gracefulShutdown);
     } catch (error) {
       this.logger.error('❌ BOT ISHGA TUSHMADI');
       console.error(error);
@@ -244,6 +310,94 @@ export class BotService implements OnModuleInit {
         const telegramId = String(ctx.from.id);
         const phone = ctx.message.contact.phone_number;
         const fullPhone = phone.startsWith('+') ? phone : `+${phone}`;
+        const phoneDigits = fullPhone.replace('+', '');
+
+        const pendingBooking = this.pendingBookings.get(telegramId);
+        if (pendingBooking) {
+          this.pendingBookings.delete(telegramId);
+
+          if (pendingBooking.type === 'from_post' && pendingBooking.postId) {
+            const result = await this.bookingService.claimSeat(pendingBooking.postId, telegramId);
+
+            if (!result.success) {
+              await ctx.reply(`❌ ${result.message}`, Markup.keyboard([['🔍 Qidirish', '📊 Statistika'], ['📝 E\'lon yaratish', '🎫 Bron qilish'], ['👤 Profil', '🔔 Xabarlar']]).resize());
+              return;
+            }
+
+            await ctx.reply(
+              `✅ Joy olindi!\n\n📍 ${result.fromCity} → ${result.toCity}\n` +
+              `👤 Haydovchi: ${result.driverName}\n` +
+              `💺 ${result.remainingSeats} ta joy qoldi\n` +
+              `📞 Telefon: ${fullPhone}\n\n` +
+              `Haydovchi bilan bog'laning!`,
+              Markup.keyboard([['🔍 Qidirish', '📊 Statistika'], ['📝 E\'lon yaratish', '🎫 Bron qilish'], ['👤 Profil', '🔔 Xabarlar']]).resize(),
+            );
+
+            if (result.driverTelegramId) {
+              try {
+                await this.bot.telegram.sendMessage(
+                  Number(result.driverTelegramId),
+                  `🎫 Yangi bron!\n\n` +
+                  `📍 ${result.fromCity} → ${result.toCity}\n` +
+                  `👤 Yo'lovchi: @${ctx.from.username || ctx.from.first_name}\n` +
+                  `📞 +${phoneDigits}\n` +
+                  `💺 ${result.remainingSeats} ta joy qoldi\n\n` +
+                  `Yo'lovchi bilan bog'laning!`,
+                );
+              } catch {}
+            }
+
+            if (result.isFull) {
+              const booked = await this.bookingService.getBookedPassengers(pendingBooking.postId);
+              for (const b of booked) {
+                if (b.passenger?.telegramId) {
+                  try {
+                    await this.bot.telegram.sendMessage(
+                      Number(b.passenger.telegramId),
+                      `🚗 Mashina to'ldi!\n\n📍 ${result.fromCity} → ${result.toCity}\n\nBarcha joylar band. Yo'lga tayyorlaning!`,
+                    );
+                  } catch {}
+                }
+              }
+              if (result.driverTelegramId) {
+                try {
+                  await this.bot.telegram.sendMessage(
+                    Number(result.driverTelegramId),
+                    `🚗 Mashina to'ldi!\n\n📍 ${result.fromCity} → ${result.toCity}\n👥 Barcha joylar band!`,
+                  );
+                } catch {}
+              }
+            }
+            return;
+          }
+
+          if (pendingBooking.type === 'custom' && pendingBooking.fromCity && pendingBooking.toCity) {
+            const estimate = await this.priceService.estimatePrice(pendingBooking.fromCity, pendingBooking.toCity);
+            await ctx.reply(
+              `🎫 Bron yaratildi!\n\n` +
+              `📍 ${pendingBooking.fromCity} → ${pendingBooking.toCity}\n` +
+              `📞 ${fullPhone}\n` +
+              (estimate ? `💰 Taxminiy narx: ${this.priceService.formatPrice(estimate.estimatedPrice)}\n` : '') +
+              `\nMos haydovchilar qidirilmoqda...`,
+              Markup.keyboard([['🔍 Qidirish', '📊 Statistika'], ['📝 E\'lon yaratish', '🎫 Bron qilish'], ['👤 Profil', '🔔 Xabarlar']]).resize(),
+            );
+
+            const posts = await this.posts.findActiveByRoute(pendingBooking.fromCity, pendingBooking.toCity, 'driver');
+            if (posts.length > 0) {
+              const matchLines = [`🔍 ${posts.length} ta haydovchi topildi:`];
+              posts.slice(0, 3).forEach((p, i) => {
+                const name = p.username ? `@${p.username}` : (p.user?.username ? `@${p.user.username}` : "Haydovchi");
+                matchLines.push(`${i + 1}. ${name} — ${p.car || 'Mashina'}`);
+                if (p.phone) matchLines.push(`   📞 +998${p.phone}`);
+              });
+
+              try {
+                await this.bot.telegram.sendMessage(Number(telegramId), matchLines.join('\n'));
+              } catch {}
+            }
+            return;
+          }
+        }
 
         const pending = this.pendingPosts.get(telegramId);
         if (!pending) {
@@ -818,6 +972,88 @@ export class BotService implements OnModuleInit {
       };
     };
 
+    this.bot.action(/accept_booking_(\d+)/, safe('accept_booking', async (ctx) => {
+      const bookingId = Number(ctx.match[1]);
+      const userId = await this.getUserIdFromCtx(ctx);
+      if (!userId) return;
+
+      const booking = await this.bookingService.accept(bookingId, userId);
+      await ctx.reply(`✅ Bron qabul qilindi!\n\n📍 ${booking.fromCity} → ${booking.toCity}`);
+
+      if (booking.passengerId) {
+        const passenger = await this.userService.findById(booking.passengerId);
+        if (passenger) {
+          try {
+            await this.bot.telegram.sendMessage(
+              Number(passenger.telegramId),
+              `✅ Bron qabul qilindi!\n\n📍 ${booking.fromCity} → ${booking.toCity}\n👤 Haydovchi sizning broni qabul qildi.\n\n📞 Bog'lanish uchun haydovchi bilan gaplashing.`,
+            );
+          } catch {}
+        }
+      }
+    }));
+
+    this.bot.action(/complete_booking_(\d+)/, safe('complete_booking', async (ctx) => {
+      const bookingId = Number(ctx.match[1]);
+      const booking = await this.bookingService.complete(bookingId);
+      await ctx.reply(`🏁 Bron tugallandi!\n\n📍 ${booking.fromCity} → ${booking.toCity}\n\n⭐ Baholash uchun /rating buyrug'ini ishlating.`);
+    }));
+
+    this.bot.action(/cancel_booking_(\d+)/, safe('cancel_booking', async (ctx) => {
+      const bookingId = Number(ctx.match[1]);
+      const telegramId = String(ctx.from.id);
+      const user = await this.userService.findByTelegramId(telegramId);
+      if (!user) { await ctx.reply('⚠️ Foydalanuvchi topilmadi.'); return; }
+
+      const booking = await this.bookingService.findById(bookingId);
+      if (!booking) { await ctx.reply('❌ Bron topilmadi.'); return; }
+
+      if (booking.passengerId === user.id) {
+        const result = await this.bookingService.cancelSeat(bookingId, telegramId);
+        await ctx.reply(result.message);
+      } else {
+        await this.bookingService.cancel(bookingId);
+        await ctx.reply(`❌ Bron bekor qilindi.\n\n📍 ${booking.fromCity} → ${booking.toCity}`);
+      }
+
+      if (booking.passengerId && booking.driverId) {
+        const notifyUserId = booking.passengerId === user.id ? booking.driverId : booking.passengerId;
+        const notifier = await this.userService.findById(notifyUserId);
+        if (notifier) {
+          try {
+            await this.bot.telegram.sendMessage(
+              Number(notifier.telegramId),
+              `❌ Bron bekor qilindi.\n\n📍 ${booking.fromCity} → ${booking.toCity}`,
+            );
+          } catch {}
+        }
+      }
+    }));
+
+    this.bot.action(/bp_region_(\w+)/, safe('bp_region', async (ctx) => {
+      const region = ctx.match[1];
+      const REGION_CITIES_MAP: Record<string, string[]> = {
+        'Andijon': ['Andijon', 'Asaka', 'Shahrixon', 'Paxtaobod', "Xo'jaobod", 'Marhamat', 'Baliqchi'],
+        'Farg\'ona': ["Farg'ona", 'Marg\'ilon', 'Qo\'qon', 'Quva', 'Quvasoy', 'Rishton', 'Oltiariq', 'Beshariq', 'Bag\'dod'],
+        'Namangan': ['Namangan', 'Chust', 'Pop', 'Kosonsoy', "To'raqo'rg'on", 'Uychi'],
+      };
+      const cities = REGION_CITIES_MAP[region] ?? [];
+      const buttons: any[][] = [];
+      for (let i = 0; i < cities.length; i += 2) {
+        const row = [Markup.button.callback(cities[i], `bp_from_${cities[i]}`)];
+        if (cities[i + 1]) row.push(Markup.button.callback(cities[i + 1], `bp_from_${cities[i + 1]}`));
+        buttons.push(row);
+      }
+      buttons.push([Markup.button.callback('✏️ Boshqa shahar (yozing)', 'bp_custom_from')]);
+      buttons.push([Markup.button.callback('🔙 Orqaga', 'book_as_passenger')]);
+      await ctx.reply(`📍 ${region} viloyati — qayerdan ketasiz?`, Markup.inlineKeyboard(buttons));
+    }));
+
+    this.bot.action('bp_custom_from', safe('bp_custom_from', async (ctx) => {
+      this.pendingBookings.set(String(ctx.from.id), { type: 'custom', awaiting: 'bp_custom_from' });
+      await ctx.reply('✏️ Shahar nomini kiriting:\n\nMasalan: Rishton, Shahrixon, Marhamat...');
+    }));
+
     this.bot.action(/bp_from_(\w+)/, safe('bp_from', async (ctx) => {
       const city = ctx.match[1];
       await ctx.reply(`🧍 ${city} dan qayerga ketasiz?`, Markup.inlineKeyboard([
@@ -830,12 +1066,115 @@ export class BotService implements OnModuleInit {
 
     this.bot.action(/bp_to_(\w+)_(\w+)/, safe('bp_to', async (ctx) => {
       const from = ctx.match[1]; const to = ctx.match[2];
+      const posts = await this.posts.findActiveByRoute(from, to, 'driver');
+
+      if (posts.length > 0) {
+        const lines = [`🎫 ${from} → ${to} yo'nalishida ${posts.length} ta haydovchi topildi:`, ''];
+        const buttons: any[] = [];
+
+        posts.slice(0, 5).forEach((p, i) => {
+          const name = p.user ? [p.user.firstName, p.user.lastName].filter(Boolean).join(' ') : '';
+          const nick = p.username ? `@${p.username}` : (p.user?.username ? `@${p.user.username}` : '');
+          lines.push(`${i + 1}. ${name || nick || "Noma'lum"}`);
+          if (p.car) lines.push(`   🚗 ${p.car}`);
+          if (p.seats != null) lines.push(`   💺 ${p.seats} ta joy`);
+          if (p.departureTime) {
+            const dep = new Date(p.departureTime);
+            lines.push(`   ⏰ ${String(dep.getHours()).padStart(2, '0')}:${String(dep.getMinutes()).padStart(2, '0')}`);
+          }
+          lines.push('');
+          buttons.push([Markup.button.callback(
+            `🎫 Bron qilish — ${name || nick || p.car || i + 1}`,
+            `book_driver_post_${p.id}`,
+          )]);
+        });
+
+        buttons.push([Markup.button.callback('📝 O\'zim yozaman', `book_custom_${from}_${to}`)]);
+        buttons.push([Markup.button.callback('🔙 Orqaga', 'book_as_passenger')]);
+
+        await ctx.reply(lines.join('\n'), Markup.inlineKeyboard(buttons));
+      } else {
+        const estimate = await this.priceService.estimatePrice(from, to);
+        const priceText = estimate ? `\n💰 Taxminiy narx: ${this.priceService.formatPrice(estimate.estimatedPrice)}` : '';
+        await ctx.reply(
+          `📍 ${from} → ${to} yo'nalishida hali haydovchi yo'q.${priceText}\n\nO'zingiz bron qilishingiz mumkin:`,
+          Markup.inlineKeyboard([
+            [Markup.button.callback('📝 Bron yaratish', `book_custom_${from}_${to}`)],
+            [Markup.button.callback('🔙 Orqaga', 'book_as_passenger')],
+          ]),
+        );
+      }
+    }));
+
+    this.bot.action(/book_driver_post_(\d+)/, safe('book_driver_post', async (ctx) => {
+      const postId = Number(ctx.match[1]);
+      const post = await this.posts.findById?.(postId);
+      if (!post) {
+        await ctx.reply('❌ E\'lon topilmadi.');
+        return;
+      }
+      const route = `${post.fromCity} → ${post.toCity}`;
+      const name = post.username ? `@${post.username}` : "Haydovchi";
+      const seatInfo = post.seats != null ? `💺 ${post.seats} ta joy bor` : '';
+      const depTime = post.departureTime ? new Date(post.departureTime) : null;
+      const depInfo = depTime ? `⏰ Ketish: ${String(depTime.getHours()).padStart(2, '0')}:${String(depTime.getMinutes()).padStart(2, '0')}` : '';
+
+      await ctx.reply(
+        `🎫 Bron qilish\n\n` +
+        `📍 ${route}\n` +
+        `👤 Haydovchi: ${name}\n` +
+        (post.car ? `🚗 ${post.car}\n` : '') +
+        seatInfo + '\n' +
+        depInfo + '\n\n' +
+        `Telefon raqamingizni yuboring yoki o'zingiz kiriting:`,
+        Markup.inlineKeyboard([
+          [Markup.button.callback('📱 Telefonni yuborish', `send_phone_book_post_${postId}`)],
+          [Markup.button.callback('🔙 Orqaga', `bp_to_${post.fromCity}_${post.toCity}`)],
+        ]),
+      );
+    }));
+
+    this.bot.action(/send_phone_book_post_(\d+)/, safe('send_phone_book_post', async (ctx) => {
+      const postId = ctx.match[1];
+      this.pendingBookings.set(String(ctx.from.id), { postId, type: 'from_post' });
+      await ctx.reply('📱 Telefon raqamini yuborish uchun tugmani bosing:', Markup.keyboard([
+        Markup.button.contactRequest('📱 Telefon raqamini yuborish'),
+      ]).resize().oneTime());
+    }));
+
+    this.bot.action(/book_custom_(\w+)_(\w+)/, safe('book_custom', async (ctx) => {
+      const from = ctx.match[1]; const to = ctx.match[2];
       const estimate = await this.priceService.estimatePrice(from, to);
       const priceText = estimate ? `\n💰 Taxminiy narx: ${this.priceService.formatPrice(estimate.estimatedPrice)}` : '';
+      this.pendingBookings.set(String(ctx.from.id), { fromCity: from, toCity: to, type: 'custom' });
       await ctx.reply(`🎫 Bron so'rovi\n\n📍 ${from} → ${to}${priceText}\n\nTelefon raqamingizni kiriting:`, Markup.inlineKeyboard([
         [Markup.button.callback('📱 Telefonni yuborish', `send_phone_book_${from}_${to}`)],
         [Markup.button.callback('🔙 Orqaga', 'book_as_passenger')],
       ]));
+    }));
+
+    this.bot.action(/bd_region_(\w+)/, safe('bd_region', async (ctx) => {
+      const region = ctx.match[1];
+      const REGION_CITIES_MAP: Record<string, string[]> = {
+        'Andijon': ['Andijon', 'Asaka', 'Shahrixon', 'Paxtaobod', "Xo'jaobod", 'Marhamat', 'Baliqchi'],
+        'Farg\'ona': ["Farg'ona", 'Marg\'ilon', 'Qo\'qon', 'Quva', 'Quvasoy', 'Rishton', 'Oltiariq', 'Beshariq', 'Bag\'dod'],
+        'Namangan': ['Namangan', 'Chust', 'Pop', 'Kosonsoy', "To'raqo'rg'on", 'Uychi'],
+      };
+      const cities = REGION_CITIES_MAP[region] ?? [];
+      const buttons: any[][] = [];
+      for (let i = 0; i < cities.length; i += 2) {
+        const row = [Markup.button.callback(cities[i], `bd_to_${cities[i]}`)];
+        if (cities[i + 1]) row.push(Markup.button.callback(cities[i + 1], `bd_to_${cities[i + 1]}`));
+        buttons.push(row);
+      }
+      buttons.push([Markup.button.callback('✏️ Boshqa shahar (yozing)', 'bd_custom_to')]);
+      buttons.push([Markup.button.callback('🔙 Orqaga', 'book_as_driver')]);
+      await ctx.reply(`📍 ${region} viloyati — qayerga borasiz?`, Markup.inlineKeyboard(buttons));
+    }));
+
+    this.bot.action('bd_custom_to', safe('bd_custom_to', async (ctx) => {
+      this.pendingBookings.set(String(ctx.from.id), { type: 'custom', awaiting: 'bd_custom_to' });
+      await ctx.reply('✏️ Shahar nomini kiriting:\n\nMasalan: Rishton, Shahrixon, Marhamat...');
     }));
 
     this.bot.action(/bd_to_(\w+)/, safe('bd_to', async (ctx) => {
@@ -850,15 +1189,77 @@ export class BotService implements OnModuleInit {
 
     this.bot.action(/bd_from_(\w+)_(\w+)/, safe('bd_from', async (ctx) => {
       const from = ctx.match[1]; const to = ctx.match[2];
-      const estimate = await this.priceService.estimatePrice(from, to);
-      const priceText = estimate ? `\n💰 Taxminiy narx: ${this.priceService.formatPrice(estimate.estimatedPrice)}` : '';
-      await ctx.reply(`🎫 Bron qilish\n\n📍 ${from} → ${to}${priceText}\n\nTelefon raqamingizni kiriting:`, Markup.inlineKeyboard([
-        [Markup.button.callback('📱 Telefonni yuborish', `send_phone_book_${from}_${to}`)],
-        [Markup.button.callback('🔙 Orqaga', 'book_as_driver')],
-      ]));
+      const posts = await this.posts.findActiveByRoute(from, to, 'passenger');
+
+      if (posts.length > 0) {
+        const lines = [`🎫 ${from} → ${to} yo'nalishida ${posts.length} ta yo'lovchi topildi:`, ''];
+        const buttons: any[] = [];
+
+        posts.slice(0, 5).forEach((p, i) => {
+          const name = p.user ? [p.user.firstName, p.user.lastName].filter(Boolean).join(' ') : '';
+          const nick = p.username ? `@${p.username}` : (p.user?.username ? `@${p.user.username}` : '');
+          lines.push(`${i + 1}. ${name || nick || "Noma'lum"}`);
+          if (p.phone) lines.push(`   📞 +998${p.phone}`);
+          lines.push('');
+          buttons.push([Markup.button.callback(
+            `🎫 Bron qabul qilish — ${name || nick || i + 1}`,
+            `book_accept_passenger_${p.id}`,
+          )]);
+        });
+
+        buttons.push([Markup.button.callback('🔙 Orqaga', 'book_as_driver')]);
+
+        await ctx.reply(lines.join('\n'), Markup.inlineKeyboard(buttons));
+      } else {
+        const estimate = await this.priceService.estimatePrice(from, to);
+        const priceText = estimate ? `\n💰 Taxminiy narx: ${this.priceService.formatPrice(estimate.estimatedPrice)}` : '';
+        await ctx.reply(
+          `📍 ${from} → ${to} yo'nalishida hali yo'lovchi yo'q.${priceText}`,
+          Markup.inlineKeyboard([
+            [Markup.button.callback('🔙 Orqaga', 'book_as_driver')],
+          ]),
+        );
+      }
+    }));
+
+    this.bot.action(/book_accept_passenger_(\d+)/, safe('book_accept_passenger', async (ctx) => {
+      const postId = Number(ctx.match[1]);
+      const post = await this.posts.findById?.(postId);
+      if (!post) {
+        await ctx.reply('❌ E\'lon topilmadi.');
+        return;
+      }
+
+      const passengerName = post.username ? `@${post.username}` : "Yo'lovchi";
+      const driverTelegramId = String(ctx.from.id);
+
+      try {
+        if (post.userId) {
+          await this.bot.telegram.sendMessage(
+            Number(post.userId),
+            `🎫 Haydovchi sizni topdi!\n\n` +
+            `📍 ${post.fromCity} → ${post.toCity}\n` +
+            `👤 Haydovchi: @${ctx.from.username || ctx.from.first_name}\n` +
+            `📞 Bog'lanish uchun haydovchi bilan gaplashing\n\n` +
+            `✅ Qabul qilish uchun /start buyrug'ini bosing va "Bronlar" bo'limiga kiring.`,
+          );
+        }
+      } catch (e) {
+        this.logger.error('Passenger ga xabar yuborishda xatolik:', e);
+      }
+
+      await ctx.reply(
+        `✅ Yo'lovchiga xabar yuborildi!\n\n` +
+        `📍 ${post.fromCity} → ${post.toCity}\n` +
+        `👤 Yo'lovchi: ${passengerName}\n` +
+        (post.phone ? `📞 +998${post.phone}\n` : '') +
+        `\nYo'lovchi bilan bog'laning.`,
+      );
     }));
 
     this.bot.action(/send_phone_book_(\w+)_(\w+)/, safe('send_phone', async (ctx) => {
+      const from = ctx.match[1]; const to = ctx.match[2];
+      this.pendingBookings.set(String(ctx.from.id), { fromCity: from, toCity: to, type: 'custom' });
       await ctx.reply('📱 Telefon raqamini yuborish uchun tugmani bosing:', Markup.keyboard([
         Markup.button.contactRequest('📱 Telefon raqamini yuborish'),
       ]).resize().oneTime());
@@ -1275,9 +1676,29 @@ export class BotService implements OnModuleInit {
 
       await ctx.reply(`🎫 ${result.message}`);
 
+      const passengerName = ctx.from.username
+        ? `@${ctx.from.username}`
+        : ctx.from.first_name || "Noma'lum";
+      const passengerTelegramId = telegramId;
+
+      if (result.driverTelegramId) {
+        try {
+          await this.bot.telegram.sendMessage(
+            Number(result.driverTelegramId),
+            `🎫 Yangi zakaz!\n\n` +
+            `📍 ${result.fromCity} → ${result.toCity}\n` +
+            `👤 Yo'lovchi: ${passengerName}\n` +
+            `💺 ${result.remainingSeats} ta joy qoldi\n\n` +
+            `📞 Bog'lanish: @${passengerTelegramId}`,
+          );
+          this.logger.log(`🎫 Driver ${result.driverTelegramId} ga zakaz xabari yuborildi`);
+        } catch (e) {
+          this.logger.error('Driver ga zakaz xabarini yuborishda xatolik:', e);
+        }
+      }
+
       if (result.isFull) {
         const booked = await this.bookingService.getBookedPassengers(postId);
-        const post = booked[0]?.postId;
 
         for (const b of booked) {
           if (b.passenger?.telegramId) {
@@ -1314,5 +1735,32 @@ export class BotService implements OnModuleInit {
       return null;
     }
     return user.id;
+  }
+
+  private async notifyExpiredPosts(expiredPosts: TaxiPost[]) {
+    for (const post of expiredPosts) {
+      try {
+        const telegramId = Number(post.userId);
+        if (!telegramId || isNaN(telegramId)) continue;
+
+        const typeName = post.type === 'driver' ? 'Haydovchi' : "Yo'lovchi";
+        const route = post.fromCity && post.toCity
+          ? `${post.fromCity} → ${post.toCity}`
+          : post.fromCity || post.toCity || "noma'lum";
+
+        await this.bot.telegram.sendMessage(
+          telegramId,
+          `⏰ E'lon muddati tugadi!\n\n` +
+          `📍 ${typeName} e'loni: ${route}\n` +
+          `📅 Yaratilgan: ${new Date(post.createdAt).toLocaleString('uz-UZ')}\n` +
+          `⏰ Ketish vaqti: ${post.departureTime ? new Date(post.departureTime).toLocaleString('uz-UZ') : "ko'rsatilmagan"}\n\n` +
+          `E'lon avtomatik o'chirildi. Yangi e'lon yaratish uchun /start buyrug'ini yuboring.`,
+        );
+
+        this.logger.log(`⏰ Expiry notification yuborildi: ${telegramId} (post #${post.id})`);
+      } catch (error) {
+        this.logger.error(`Expiry notification failed for post ${post.id}:`, error);
+      }
+    }
   }
 }

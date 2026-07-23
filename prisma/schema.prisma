@@ -59,11 +59,13 @@ model TaxiPost {
   fromAddress String?
   toAddress   String?
 
+  pickupCities String?
+
   seats     Int?
   car       String?
   price     Int?
 
-  departureTime String?
+  departureTime DateTime?
 
   text      String
 

@@ -105,6 +105,7 @@ export class MessageHandler {
         sentiment: 'neutral' as const,
         entities: {},
         provider: 'local-ai',
+        pickupCities: localResult.pickupCities,
       };
       usedLocal = true;
       this.logger.log(`🧠 Local AI: ${localResult.type} (${(localResult.confidence * 100).toFixed(0)}%) — ${localResult.method}`);
@@ -137,6 +138,7 @@ export class MessageHandler {
           sentiment: 'neutral' as const,
           entities: {},
           provider: 'regex-fallback',
+          pickupCities: parsed.pickupCities,
         };
       }
     } else {
@@ -179,6 +181,11 @@ export class MessageHandler {
     const finalCar = analysis.car ?? parsed.car;
     const finalPhone = analysis.phone ?? parsed.phone;
 
+    // Add pickupCities from parser to analysis for match notifications
+    if (parsed.pickupCities && parsed.pickupCities.length > 0) {
+      (analysis as any).pickupCities = parsed.pickupCities;
+    }
+
     const duplicate = await this.posts.findDuplicate(
       finalPhone,
       finalFromCity,
@@ -207,6 +214,8 @@ export class MessageHandler {
       aiConfidence: analysis.confidence,
       isAiVerified: analysis.confidence >= 0.7,
       aiRawResponse: analysis.aiRaw ?? null,
+      departureTime: analysis.time?.departureTime ?? parsed.time?.departureTime ?? null,
+      pickupCities: parsed.pickupCities ? parsed.pickupCities.join(',') : undefined,
     });
 
     await this.userService.incrementPostCount(telegramId);
@@ -235,7 +244,9 @@ export class MessageHandler {
       const matchLines = [
         '🚕 TaxiHub AI — Mos topildi!',
         '',
-        `📍 ${finalFromCity} → ${finalToCity}`,
+        `📍 ${parsed.pickupCities && parsed.pickupCities.length > 1 
+          ? parsed.pickupCities.join(', ') + ' → ' + finalToCity 
+          : finalFromCity + ' → ' + finalToCity}`,
       ];
 
       if (smartReply) {
@@ -257,7 +268,17 @@ export class MessageHandler {
         if (matchNick) matchLines.push(`   📱 Telegram: ${matchNick}`);
         if (phoneDisplay) matchLines.push(`   📞 <a href="tel:+998${phone}">${phoneDisplay}</a>`);
         if (match.car) matchLines.push(`   🚗 ${match.car}`);
-        matchLines.push(`   📍 ${match.fromCity} → ${match.toCity}`);
+        const pickupCities = match.pickupCities ? match.pickupCities.split(',') : [];
+        if (pickupCities.length > 1) {
+          matchLines.push(`   📍 ${pickupCities.join(', ')} → ${match.toCity}`);
+        } else {
+          matchLines.push(`   📍 ${match.fromCity} → ${match.toCity}`);
+        }
+
+        if (match.departureTime) {
+          const dep = new Date(match.departureTime);
+          matchLines.push(`   ⏰ Ketish: ${String(dep.getHours()).padStart(2, '0')}:${String(dep.getMinutes()).padStart(2, '0')}`);
+        }
 
         if (match.seats != null && match.seats > 0 && finalType === 'passenger') {
           matchLines.push(`   💺 ${match.seats} ta joy bor`);
@@ -292,15 +313,6 @@ export class MessageHandler {
             const newPosterName = ctx.from.username ? `@${ctx.from.username}` : ctx.from.first_name;
 
             const oppositeType = finalType === 'driver' ? 'yo\'lovchi' : 'haydovchi';
-            const matchNotificationLines = [
-              `🚕 TaxiHub AI — Yangi ${oppositeType} topildi!`,
-              '',
-              `📍 ${finalFromCity} → ${finalToCity}`,
-              `👤 ${newPosterName}`,
-              finalCar ? `🚗 ${finalCar}` : '',
-              finalPhone ? `📞 ${formatPhoneDisplay(finalPhone)}` : '',
-              `💬 Guruh: ${groupName}`,
-            ].filter(Boolean);
 
             await this.notificationService.notifyMatch(matchedUser.id, {
               fromCity: finalFromCity ?? '',
@@ -310,7 +322,30 @@ export class MessageHandler {
               car: finalCar ?? undefined,
             });
 
-            this.logger.log(`📤 Notification: ${match.userId} ga xabar yuborildi`);
+            try {
+              const matchTelegramId = Number(match.userId);
+              if (matchTelegramId && !isNaN(matchTelegramId) && matchTelegramId !== 1087968824) {
+                let dmText =
+                  `🚕 TaxiHub AI — Mos topildi!\n\n` +
+                  `📍 ${finalFromCity} → ${finalToCity}\n` +
+                  `👤 ${newPosterName} yangi ${oppositeType}\n`;
+                if (finalCar) dmText += `🚗 ${finalCar}\n`;
+                if (finalPhone) dmText += `📞 ${formatPhoneDisplay(finalPhone)}\n`;
+                if (match.seats != null && match.seats > 0 && finalType === 'passenger') {
+                  dmText += `💺 ${match.seats} ta joy bor\n`;
+                }
+                if (match.departureTime) {
+                  const dep = new Date(match.departureTime);
+                  dmText += `⏰ Ketish: ${String(dep.getHours()).padStart(2, '0')}:${String(dep.getMinutes()).padStart(2, '0')}\n`;
+                }
+                dmText += `\n💬 Guruh: ${groupName}`;
+
+                await ctx.telegram.sendMessage(matchTelegramId, dmText);
+                this.logger.log(`📤 DM yuborildi: ${match.userId} ga`);
+              }
+            } catch (e) {
+              this.logger.warn(`DM yuborib bo'lmadi: ${match.userId}`);
+            }
           }
         }
       }

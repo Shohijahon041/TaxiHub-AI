@@ -28,6 +28,10 @@ export class BookingService {
     });
   }
 
+  async findById(id: number) {
+    return this.prisma.booking.findUnique({ where: { id } });
+  }
+
   async claimSeat(postId: number, passengerTelegramId: string): Promise<{
     success: boolean;
     message: string;

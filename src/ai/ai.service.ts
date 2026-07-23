@@ -4,6 +4,7 @@ import { CITIES } from '../common/cities';
 import { CARS } from '../common/cars';
 import { normalizeText, parseTime, TimeInfo } from '../common/text.util';
 import { DRIVER_SIGNALS, PASSENGER_SIGNALS, CAR_KEYWORDS } from '../common/signals';
+import { normalizePhone } from '../common/phone.util';
 
 export interface AiAnalysis {
   isTaxiRelated: boolean;
@@ -22,6 +23,7 @@ export interface AiAnalysis {
   provider?: string;
   suggestedAction?: string | null;
   time?: TimeInfo | null;
+  pickupCities?: string[];
 }
 
 interface AiProvider {
@@ -442,20 +444,13 @@ JSON:
   }
 
   private normalizePhone(aiPhone: string | null, originalText: string): string | null {
-    if (aiPhone && /^\d{9}$/.test(aiPhone) && aiPhone.startsWith('9')) return aiPhone;
-    if (aiPhone && /^998\d{9}$/.test(aiPhone)) return aiPhone.substring(3);
-
-    const phonePattern = /(?:\+?998)?[\s\-]?\(?\d{2}\)?[\s\-]?\d{3}[\s\-]?\d{2}[\s\-]?\d{2}/;
-    const match = originalText.match(phonePattern);
-    if (match) {
-      const digits = match[0].replace(/\D/g, '');
-      if (digits.length === 9 && digits.startsWith('9')) return digits;
-      if (digits.length === 12 && digits.startsWith('998')) return digits.substring(3);
+    if (aiPhone) {
+      const fromAi = normalizePhone(aiPhone);
+      if (fromAi) return fromAi;
     }
 
-    const allDigits = originalText.replace(/\D/g, '');
-    if (allDigits.length === 9 && allDigits.startsWith('9')) return allDigits;
-    if (allDigits.length === 12 && allDigits.startsWith('998')) return allDigits.substring(3);
+    const fromText = normalizePhone(originalText);
+    if (fromText) return fromText;
 
     return null;
   }
@@ -587,13 +582,7 @@ JSON:
       }
     }
 
-    const phoneDigits = text.replace(/\D/g, '');
-    let phone: string | null = null;
-    if (phoneDigits.length === 9 && phoneDigits.startsWith('9')) {
-      phone = phoneDigits;
-    } else if (phoneDigits.length === 12 && phoneDigits.startsWith('998')) {
-      phone = phoneDigits.substring(3);
-    }
+    const phone = normalizePhone(text);
 
     let seats: number | null = null;
     const seatsMatch = text.match(/(\d+)\s*(ta|joy|o'rin)/i);
@@ -702,7 +691,14 @@ JSON:
     if (analysis.type === 'driver') {
       parts.push('🚕 Haydovchi e\'loni aniqlandi:');
       if (analysis.fromCity && analysis.toCity) {
-        parts.push(`📍 ${analysis.fromCity} → ${analysis.toCity}`);
+        let route = `${analysis.fromCity} → ${analysis.toCity}`;
+        if (analysis.pickupCities && analysis.pickupCities.length > 1) {
+          const otherPickups = analysis.pickupCities.filter(c => c !== analysis.fromCity);
+          if (otherPickups.length > 0) {
+            route += ` (olish: ${otherPickups.join(', ')})`;
+          }
+        }
+        parts.push(`📍 ${route}`);
       }
       if (analysis.car) parts.push(`🚗 ${analysis.car}`);
       if (analysis.seats) parts.push(`💺 ${analysis.seats} ta joy`);
